@@ -75,7 +75,7 @@ def train_segmenter(cfg, records, run, stage, device, steps=None, resume=False):
     if not train or not val:
         raise ValueError("Segmenter training requires train and val records")
     coarse_pipeline = None
-    model = Segmenter(cfg, context=stage != "coarse", initialize_pretrained=stage == "coarse" and not resume).to(device)
+    model = Segmenter(cfg, context=stage not in ("coarse", "free"), initialize_pretrained=stage == "coarse" and not resume).to(device)
     if stage != "coarse":
         coarse, _ = load_segmenter(run / "coarse.pt", cfg, "coarse", device)
         coarse_pipeline = Pipeline(cfg, coarse, None, None, device=device)

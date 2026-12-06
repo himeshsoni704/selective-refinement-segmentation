@@ -40,7 +40,7 @@ def load_segmenter(path, cfg, stage, device):
     ckpt = torch.load(path, map_location="cpu", weights_only=True)
     if ckpt["stage"] != stage or ckpt["signature"] != config_signature(cfg):
         raise ValueError(f"Wrong stage or incompatible configuration: {path}")
-    model = Segmenter(cfg, context=stage != "coarse").to(device)
+    model = Segmenter(cfg, context=stage not in ("coarse", "free")).to(device)
     model.load_state_dict(ckpt["model"])
     return freeze(model), ckpt
 
