@@ -28,3 +28,10 @@ for seed in 11 23 37; do
   python -m selective_seg.primary
  done
 done
+
+# Reuse completed folds after all primary comparisons have been saved.
+for fold in runs/primary/{inria,deepglobe}/{11,23,37}/rue runs/full-inria-s42/*; do
+  [[ -f "$fold/gate.joblib" && ! -f "$fold/verification/complete" ]] || continue
+  python -u -m selective_seg.verify "$fold"
+  touch "$fold/verification/complete"
+done
