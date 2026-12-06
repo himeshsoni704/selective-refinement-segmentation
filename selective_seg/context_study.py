@@ -137,7 +137,7 @@ def extract(pipe, free, im, y):
 
 
 @torch.no_grad()
-def predict(pipe, free, gate, im, k):
+def predict(pipe, free, gate, im, k, audit=False):
     from .iou_gate import choose
 
     pc, _ = pipe.overview(im)
@@ -148,30 +148,61 @@ def predict(pipe, free, gate, im, k):
     ]
     actions = choose(gate.predict(x)[None], k)[0]
     mask = pc[0].argmax(0)
+    before = mask.clone() if torch.is_tensor(mask) else mask.copy() if audit else None
     for tile, a in zip(grid, actions):
         if a:
             i, j, h, w = tile
             runner = free if a == 1 else pipe
             mask[i : i + h, j : j + w] = runner.refine(im, pc, tile, 2)
-    return mask
+    return (mask, before, actions) if audit else mask
 
 
 def benchmark(records, cfg, pipe, free, gate, k):
     mats, times = [], []
+    gpu = (
+        str(cfg.get("bench_device", "cuda")).startswith("cuda")
+        and torch.cuda.is_available()
+    )
+    totals = np.zeros(4, dtype=np.int64)
+    hist = np.zeros(3, dtype=np.int64)
     for r in records:
         if r["split"] != "test":
             continue
-        im, y = read_sample(r, cfg)
         if not times:
-            predict(pipe, free, gate, im, k)
+            predict(pipe, free, gate, read_sample(r, cfg)[0], k)
+            if gpu:
+                torch.cuda.reset_peak_memory_stats()
+        if gpu:
+            torch.cuda.synchronize()
         start = time.perf_counter()
-        pred = predict(pipe, free, gate, im, k)
+        im, y = read_sample(r, cfg)
+        pred, before, actions = predict(pipe, free, gate, im, k, True)
+        if gpu:
+            torch.cuda.synchronize()
         times.append(time.perf_counter() - start)
         mats.append(counts(y, pred, cfg["classes"]))
-    return dict(counts=sum(mats).tolist(), mean_ms=float(np.mean(times) * 1000), k=k)
+        valid = (np.asarray(y) >= 0) & (np.asarray(y) < cfg["classes"])
+        old = np.asarray(before)[valid] == np.asarray(y)[valid]
+        new = np.asarray(pred)[valid] == np.asarray(y)[valid]
+        totals += [(~old & new).sum(), (old & ~new).sum(), (~old).sum(), old.sum()]
+        hist += np.bincount(actions, minlength=3)
+    c, d, w, r = map(int, totals)
+    return dict(
+        counts=sum(mats).tolist(),
+        mean_ms=float(np.mean(times) * 1000),
+        images_s=float(1 / np.mean(times)),
+        peak_allocated_bytes=torch.cuda.max_memory_allocated() if gpu else None,
+        k=k,
+        actions=hist.tolist(),
+        corrected=c,
+        damaged=d,
+        correction_rate=c / w if w else None,
+        damage_rate=d / r if r else None,
+    )
 
 
 def train(cfg, rows, path, stage, device, steps):
+    path.mkdir(parents=True, exist_ok=True)
     flag = path / (stage + ".done")
     if not flag.exists():
         train_segmenter(
@@ -201,7 +232,13 @@ def run(args, rows, fold):
     )
     if args.tiny:
         cfg.update(backbone="tiny", coarse_size=64, tile_size=32, border=8, low_size=32)
-    records = split(rows, args.dataset, fold, args.seed, args.tiny)
+    records = split(
+        rows,
+        args.dataset,
+        fold,
+        args.seed if args.split_seed is None else args.split_seed,
+        args.tiny,
+    )
     lock = out / "protocol.json"
     spec = json.dumps(
         dict(config=cfg, records=records, steps=args.steps, dense=args.dense), indent=2
@@ -257,7 +294,7 @@ def run(args, rows, fold):
         print(fold, k, report[str(k)]["results"]["fixed/gate"]["iou"], flush=True)
         (out / "report.json").write_text(json.dumps(report, indent=2))
     k = max(1, round(0.2 * x.shape[1]))
-    live = benchmark(records, cfg, pipe, free, gate, k)
+    live = benchmark(records, dict(cfg, bench_device=args.device), pipe, free, gate, k)
     live["matches_cache"] = (
         live["counts"] == report[str(k)]["results"]["fixed/gate"]["counts"]
     )
@@ -310,6 +347,7 @@ def main():
     )
     p.add_argument("--steps", nargs=2, type=int, default=[20000, 30000])
     p.add_argument("--dense", nargs="+", type=float, default=[1, 1.5, 2])
+    p.add_argument("--split-seed", type=int)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cuda")
     p.add_argument("--tiny", action="store_true")
