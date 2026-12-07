@@ -174,6 +174,9 @@ def main():
             if transform["type"] == "LoadAnnotationsRGB2Id":
                 transform["type"] = "LoadAnnotations"
         splits["train"]["pipeline"] = pipeline
+        if name == "isdnet" and suffix == "InriaAerial":
+            # The pooled BatchNorm input has one spatial value per image.
+            splits["samples_per_gpu"] = 2
         cfg.write_text(
             "_base_ = "
             + repr([str(base)])
